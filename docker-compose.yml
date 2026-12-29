@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: sitepilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sitepilot
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-local_pg_superuser_dev_only}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - sitepilot_pgdata:/var/lib/postgresql
+      - ./sql/init/00-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d sitepilot']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  flyway:
+    image: flyway/flyway:11-alpine
+    container_name: sitepilot-flyway
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/sitepilot
+      FLYWAY_USER: sitepilot_owner
+      FLYWAY_PASSWORD: ${FLYWAY_PASSWORD:-local_dev_owner_password_change_me}
+      FLYWAY_CONNECT_RETRIES: 10
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      FLYWAY_SCHEMAS: public
+      FLYWAY_PLACEHOLDER_REPLACEMENT: 'false'
+    volumes:
+      - ./sql/migrations:/flyway/sql:ro
+    command: migrate
+
+volumes:
+  sitepilot_pgdata:

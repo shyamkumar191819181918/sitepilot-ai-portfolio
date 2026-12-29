@@ -1,0 +1,77 @@
+name: SitePilot AI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: sitepilot
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_superuser_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d sitepilot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit & Security Tests
+        run: npm test
+
+      - name: Bootstrap DB roles & apply Flyway migrations
+        env:
+          PGPASSWORD: ci_superuser_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d sitepilot -f sql/init/00-roles.sql
+          docker run --rm --network host \
+            -v "$PWD/sql/migrations:/flyway/sql:ro" \
+            flyway/flyway:11-alpine \
+            -url=jdbc:postgresql://127.0.0.1:5432/sitepilot \
+            -user=sitepilot_owner \
+            -password=local_dev_owner_password_change_me \
+            -locations=filesystem:/flyway/sql \
+            -placeholderReplacement=false \
+            migrate
+
+      - name: PostgreSQL Integration Tests
+        env:
+          DATABASE_URL: postgresql://sitepilot_app:local_dev_app_password_change_me@127.0.0.1:5432/sitepilot
+          TEST_DATABASE_ADMIN_URL: postgresql://postgres:ci_superuser_password@127.0.0.1:5432/sitepilot
+        run: npm run test:integration
+
+      - name: Production Build
+        env:
+          NEXT_PUBLIC_FIREBASE_API_KEY: placeholder
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: placeholder.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: placeholder
+          NEXT_PUBLIC_FIREBASE_APP_ID: 1:000000000000:web:placeholder
+        run: npm run build
