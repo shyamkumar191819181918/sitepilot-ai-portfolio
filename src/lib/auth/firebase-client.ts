@@ -1,7 +1,7 @@
 'use client';
 
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { getAuth, type Auth } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, type Auth } from 'firebase/auth';
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -9,6 +9,13 @@ const firebaseConfig = {
   projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
 };
+
+const emulatorHost = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;
+
+function isLoopbackEmulatorHost(host: string | undefined): host is string {
+  if (!host) return false;
+  return /^(127\.0\.0\.1|localhost)(:\d{2,5})?$/.test(host.trim());
+}
 
 export function isFirebaseClientConfigured(): boolean {
   return Boolean(
@@ -23,6 +30,7 @@ export function isFirebaseClientConfigured(): boolean {
 
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
+let emulatorConnected = false;
 
 export function getFirebaseClientAuth(): Auth {
   if (!isFirebaseClientConfigured()) {
@@ -36,6 +44,12 @@ export function getFirebaseClientAuth(): Auth {
   }
   if (!cachedAuth) {
     cachedAuth = getAuth(cachedApp);
+    if (!emulatorConnected && isLoopbackEmulatorHost(emulatorHost)) {
+      connectAuthEmulator(cachedAuth, `http://${emulatorHost.trim()}`, {
+        disableWarnings: true,
+      });
+      emulatorConnected = true;
+    }
   }
   return cachedAuth;
 }

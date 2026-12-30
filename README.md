@@ -11,12 +11,12 @@ SitePilot AI is a clean-room, full-stack website auditing and controlled improve
 ## Key Features
 
 - **Firebase Authentication & Profile Lifecycle**: Server-verified Firebase ID tokens and HttpOnly session cookies with revocation checking, HMAC double-submit CSRF protection on cookie mutations, idempotent profile bootstrap, and soft archival.
-- **Website Management & SSRF Protection**: Canonical origin normalization, soft archival (`DELETE` sets `archived_at` and reserves canonical URLs returning `409 SITE_ARCHIVED`), exact same-origin scan policy, and strict URL + DNS resolution validation blocking loopback, private IPv4/IPv6, link-local, metadata (`169.254.169.254`), non-standard ports, and embedded credentials.
+- **Website Management & SSRF Protection**: Canonical origin normalization, soft archival (`DELETE` sets `archived_at` and reserves canonical URLs returning `409 SITE_ARCHIVED`), exact same-origin scan policy, and strict numeric 32-bit IPv4 / 128-bit `BigInt` IPv6 CIDR + DNS validation (blocking all non-global IANA special-purpose ranges including `100::/64`, `100:0:0:1::/64`, `2001::/23`, `3fff::/20`, `5f00::/16`, `192.88.99.0/24`, IPv4-mapped IPv6, and metadata).
 - **Four-Category Audit Engine**: PageSpeed Insights v5 integration supporting mobile, desktop, and both-device scans across Performance, SEO, Accessibility, and Best Practices with versioned JSONB metadata, deterministic SHA-256 finding fingerprinting, historical report access on archived sites, and before/after comparisons.
 - **Atomic Quotas & Distributed Rate Limiting**: PostgreSQL-backed conditional upserts enforcing daily scan quota (default 3/UTC day, all-or-nothing for both-device scans), AI request quota, and distributed burst limiting (5 scan requests / 60s across instances).
-- **Google Gemini AI (`@google/genai`)**: Official Interactions API adapter (`store: false`, configurable `GEMINI_MODEL`, default `gemini-helium`), strict Zod + JSON Schema validation, prompt-injection delimiter isolation, secret redaction, Simple Mode and Developer Mode explanations, and structured recommendations.
-- **Fix Approval Centre**: State-machine proposals (`DRAFT`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`) with row-level `FOR UPDATE` locking, content-hash binding, and an append-only review audit log. AI output is never treated as approval.
-- **GitHub App Controlled Execution**: Short-lived RS256 App JWT and installation access tokens, repository tree/file inspection, honest heuristic finding-to-code mapping, unified diff generation, pre-write secret scanning, stale base-commit rejection, isolated feature branches, and pull requests (never modifies default branch, never auto-merges).
+- **Google Gemini AI (`@google/genai`)**: Official Interactions API adapter (`store: false`, configurable `GEMINI_MODEL`, default `gemini-helium`), strict Zod + JSON Schema validation, prompt-injection delimiter isolation, secret redaction (including unquoted `.env` assignments), Simple Mode and Developer Mode explanations, and structured recommendations.
+- **Fix Approval Centre**: State-machine proposals (`DRAFT`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`) with row-level `FOR UPDATE` locking, complete reviewer-visible content-hash binding, authoritative server-fetched base commit SHAs, active-lease rejection guards (`409 EXECUTION_IN_PROGRESS`), and an append-only review audit log. AI output is never treated as approval.
+- **GitHub App Controlled Execution**: Verified OAuth user-authorization installation connection (single-use hashed state, conservative org-admin policy, direct arbitrary installation-ID binding disabled), dedicated least-privilege `sitepilot_webhook` role for deduplicated HMAC webhook sync, strict POSIX `path-guard` allowlisting, pre-write secret scanning, lease-fenced execution with deterministic branch/PR recovery, and pull requests (never modifies default branch, never auto-merges).
 
 ## Technology Stack
 
@@ -35,7 +35,7 @@ SitePilot AI is a clean-room, full-stack website auditing and controlled improve
 ## Quick Start (Local Development)
 
 ### Prerequisites
-- Node.js >= 22.0.0 and npm >= 10.0.0
+- Node.js >= 26.0.0 (`26.15.1` Active LTS pinned in `.node-version`) and npm >= 10.0.0
 - Docker & Docker Compose (for PostgreSQL 18 + Flyway)
 
 ### 1. Install Dependencies & Configure Environment

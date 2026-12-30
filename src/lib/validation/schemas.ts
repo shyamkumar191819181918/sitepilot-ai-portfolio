@@ -3,6 +3,11 @@ import { AppError } from '@/lib/utils/errors';
 
 export const uuidSchema = z.string().uuid('Invalid UUID identifier.');
 
+export const fullCommitShaSchema = z
+  .string()
+  .trim()
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, 'Commit SHA must be a full 40- or 64-character hexadecimal string.');
+
 export const firebaseUidSchema = z
   .string()
   .trim()
@@ -73,10 +78,6 @@ export const createFixProposalSchema = z
   .object({
     recommendationId: uuidSchema.optional(),
     repositoryId: uuidSchema.optional(),
-    baseCommitSha: z
-      .string()
-      .regex(/^[0-9a-fA-F]{7,64}$/)
-      .optional(),
     title: z.string().trim().min(3).max(240).optional(),
     problem: z.string().trim().min(3).max(4000).optional(),
     proposedChange: z.string().trim().min(3).max(12000).optional(),
@@ -84,11 +85,29 @@ export const createFixProposalSchema = z
     relevantContext: z.string().max(16000).optional(),
     risks: z.string().trim().min(1).max(2000).optional(),
     validationPlan: z.string().trim().min(3).max(2000).optional(),
-    targetFiles: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+    targetFiles: z.array(z.string().min(1).max(500)).max(20).optional(),
     unifiedDiff: z.string().max(64000).optional(),
     submitForApproval: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.unifiedDiff !== undefined && data.unifiedDiff.trim().length > 0) {
+      if (!data.repositoryId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['repositoryId'],
+          message: 'repositoryId is required when unifiedDiff is provided.',
+        });
+      }
+      if (!data.targetFiles || data.targetFiles.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['targetFiles'],
+          message: 'At least one target file is required when unifiedDiff is provided.',
+        });
+      }
+    }
+  });
 
 export const reviewDecisionSchema = z
   .object({
@@ -97,11 +116,10 @@ export const reviewDecisionSchema = z
   })
   .strict();
 
-export const githubConnectSchema = z
+export const githubConnectStartSchema = z
   .object({
-    installationId: z.number().int().positive(),
-    accountLogin: z.string().trim().min(1).max(120).optional(),
-    accountType: z.enum(['User', 'Organization']).optional(),
+    purpose: z.enum(['install_connect', 'reconnect']).default('install_connect'),
+    expectedInstallationId: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -117,15 +135,15 @@ export const githubCodeProposalSchema = z
   .object({
     findingId: uuidSchema,
     repositoryId: uuidSchema,
-    targetPaths: z.array(z.string().trim().min(1).max(500)).min(1).max(5),
+    targetPaths: z.array(z.string().min(1).max(500)).min(1).max(5),
     instructions: z.string().trim().max(2000).optional(),
   })
   .strict();
 
+// Note: Client cannot supply expectedBaseCommitSha — DB-recorded approved SHA is authoritative.
 export const githubExecuteProposalSchema = z
   .object({
     repositoryId: uuidSchema,
-    expectedBaseCommitSha: z.string().regex(/^[0-9a-fA-F]{7,64}$/).optional(),
     prTitle: z.string().trim().min(3).max(200).optional(),
   })
   .strict();

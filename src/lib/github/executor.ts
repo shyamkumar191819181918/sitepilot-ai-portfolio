@@ -1,173 +1,323 @@
-import crypto from 'node:crypto';
-import { applyPatch, parsePatch } from 'diff';
+import { applyPatch, parsePatch, type StructuredPatch } from 'diff';
 import type { GitHubExecution } from '@/types/domain';
-import { verifyApprovedProposalForExecution } from '@/lib/db/repositories/fixes';
+import { claimApprovedProposalForExecution } from '@/lib/db/repositories/fixes';
 import {
-  createGitHubExecution,
-  getGitHubRepositoryWithInstallation,
-  updateGitHubExecution,
+  assertActiveExecutionLease,
+  updateGitHubExecutionFenced,
 } from '@/lib/db/repositories/github';
 import { scanTextForSecrets } from '@/lib/security/secret-scan';
 import { AppError } from '@/lib/utils/errors';
 import {
+  normalizeAndValidateRepoPath,
+  normalizeFullCommitSha,
+  validateBranchName,
+  validateTargetFileList,
+} from './path-guard';
+import {
+  assertGitHubWritePermissions,
   commitSingleFileToBranch,
   createFeatureBranch,
+  findPullRequestByHeadBranch,
   getBranchHeadSha,
+  getBranchHeadShaOrNull,
   getRepositoryFileContent,
   mintInstallationAccessToken,
   openPullRequest,
 } from './app-client';
 
-function buildSafeFeatureBranchName(proposalId: string): string {
-  const shortId = proposalId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase();
-  const stamp = Date.now().toString(36);
-  return `sitepilot/fix-${shortId}-${stamp}`;
+function stripDiffPrefix(
+  rawName: string | undefined,
+  expectedPrefix: 'a/' | 'b/'
+): string {
+  if (!rawName) return '';
+  if (rawName === '/dev/null') return '/dev/null';
+  if (!rawName.startsWith(expectedPrefix)) {
+    throw new AppError(
+      400,
+      'INVALID_PATCH_HEADERS',
+      `Patch header "${rawName}" must start with "${expectedPrefix}".`
+    );
+  }
+  return rawName.slice(2);
 }
 
 /**
- * Controlled human-approved GitHub execution pipeline (Section 13.5).
+ * Strictly parses and authorizes every file patch in a unified diff against the
+ * approved non-empty target-file allowlist.
+ *
+ * For this controlled-fix version, ONLY modifications to existing approved files
+ * are allowed. Additions, deletions, renames, `/dev/null` entries, duplicate patches,
+ * and path mismatches are rejected.
+ */
+export function parseAndAuthorizeUnifiedDiff(
+  unifiedDiff: string,
+  approvedTargetFiles: readonly string[]
+): Array<{ targetPath: string; filePatch: StructuredPatch }> {
+  const normalizedAllowed = validateTargetFileList(approvedTargetFiles, {
+    requireNonEmpty: true,
+    maxFiles: 20,
+  });
+  const allowedSet = new Set(normalizedAllowed);
+
+  const parsedPatches = parsePatch(unifiedDiff);
+  if (parsedPatches.length === 0) {
+    throw new AppError(400, 'INVALID_UNIFIED_DIFF', 'Unable to parse unified diff.');
+  }
+
+  const seenPaths = new Set<string>();
+  const result: Array<{ targetPath: string; filePatch: StructuredPatch }> = [];
+
+  for (const filePatch of parsedPatches) {
+    const rawOld = stripDiffPrefix(filePatch.oldFileName, 'a/');
+    const rawNew = stripDiffPrefix(filePatch.newFileName, 'b/');
+
+    if (!rawOld || !rawNew) {
+      throw new AppError(
+        400,
+        'INVALID_PATCH_HEADERS',
+        'Patch is missing required old/new file headers.'
+      );
+    }
+
+    if (rawOld === '/dev/null' || rawNew === '/dev/null') {
+      throw new AppError(
+        400,
+        'UNSUPPORTED_PATCH_OPERATION',
+        'File additions and deletions (/dev/null) are not supported in controlled fixes.'
+      );
+    }
+
+    const cleanOld = normalizeAndValidateRepoPath(rawOld);
+    const cleanNew = normalizeAndValidateRepoPath(rawNew);
+
+    if (cleanOld !== cleanNew) {
+      throw new AppError(
+        400,
+        'UNSUPPORTED_PATCH_OPERATION',
+        `File renames are not supported ("${cleanOld}" -> "${cleanNew}").`
+      );
+    }
+
+    if (seenPaths.has(cleanNew)) {
+      throw new AppError(
+        400,
+        'DUPLICATE_PATCH_TARGET',
+        `Duplicate patch entries targeting "${cleanNew}" are not allowed.`
+      );
+    }
+    seenPaths.add(cleanNew);
+
+    if (!allowedSet.has(cleanNew)) {
+      throw new AppError(
+        403,
+        'UNAPPROVED_FILE_IN_PATCH',
+        `Patch modifies "${cleanNew}" which is not in the approved target file list.`
+      );
+    }
+
+    result.push({ targetPath: cleanNew, filePatch });
+  }
+
+  return result;
+}
+
+/**
+ * Controlled human-approved GitHub execution pipeline (Hardened for F2, F3, F4, A4, A6, A9).
  *
  * Enforces:
- * - Explicit recorded human approval matching current proposal version & content hash
- * - Active repository ownership & installation permissions
- * - Base commit SHA freshness check (rejects stale approvals!)
- * - Secret scan across the unified diff and resulting file contents
- * - Feature branch creation ONLY (NEVER modifies default branch, NEVER auto-merges)
+ * - Atomic DB execution-lease claim (no PostgreSQL transaction held across HTTP requests)
+ * - Exact authoritative server-recorded base commit SHA (never accepts client overrides)
+ * - Non-empty strict target-file allowlist (modifications to existing files only)
+ * - Secret scanning on diff and resulting file contents
+ * - Pre-phase lease + APPROVED-status fencing before every remote GitHub write phase
+ * - Deterministic branch name + remote state reconciliation for safe recovery
+ * - NEVER modifies the default branch, NEVER auto-merges pull requests
  */
 export async function executeApprovedProposalOnGitHub(
   uid: string,
   input: {
     proposalId: string;
     repositoryId: string;
-    expectedBaseCommitSha?: string;
     prTitle?: string;
   }
 ): Promise<GitHubExecution> {
-  // 1. Verify active explicit approval tied to current content hash
-  const { proposal, approvalReview } = await verifyApprovedProposalForExecution(
-    uid,
-    input.proposalId
-  );
-
-  if (!proposal.unifiedDiff || !proposal.unifiedDiff.trim()) {
-    throw new AppError(
-      400,
-      'MISSING_UNIFIED_DIFF',
-      'This approved proposal does not contain a unified diff to apply.'
-    );
-  }
-
-  // 2. Scan diff for potential secrets BEFORE calling any GitHub write endpoint
-  const diffSecrets = scanTextForSecrets(proposal.unifiedDiff);
-  if (diffSecrets.length > 0) {
-    throw new AppError(
-      422,
-      'SECRET_DETECTED_IN_PATCH',
-      `Execution blocked: ${diffSecrets.length} potential secret pattern(s) detected in the proposed diff.`
-    );
-  }
-
-  // 3. Verify repository ownership & active GitHub App installation
-  const repoBundle = await getGitHubRepositoryWithInstallation(uid, input.repositoryId);
-  if (!repoBundle) {
-    throw new AppError(404, 'REPOSITORY_NOT_FOUND', 'Connected repository not found.');
-  }
-  const { repository, installation } = repoBundle;
-  if (installation.status !== 'active') {
-    throw new AppError(
-      409,
-      'INSTALLATION_INACTIVE',
-      'The GitHub App installation is not active.'
-    );
-  }
-  if (proposal.repositoryId && proposal.repositoryId !== repository.id) {
-    throw new AppError(
-      409,
-      'REPOSITORY_MISMATCH',
-      'Approval was recorded for a different repository.'
-    );
-  }
-
-  // 4. Mint short-lived installation token server-side
-  const { token, permissions } = await mintInstallationAccessToken(installation.installationId);
-  if (permissions.contents !== 'write' || permissions.pull_requests !== 'write') {
-    throw new AppError(
-      403,
-      'GITHUB_INSUFFICIENT_PERMISSIONS',
-      'GitHub App requires contents:write and pull_requests:write permissions.'
-    );
-  }
-
-  // 5. Verify base branch commit freshness
-  const currentHeadSha = await getBranchHeadSha(
-    token,
-    repository.fullName,
-    repository.defaultBranch
-  );
-  const approvedBaseSha = input.expectedBaseCommitSha ?? proposal.baseCommitSha;
-  if (approvedBaseSha && !currentHeadSha.startsWith(approvedBaseSha) && approvedBaseSha !== currentHeadSha) {
-    throw new AppError(
-      409,
-      'STALE_BASE_COMMIT',
-      'The repository default branch has moved since this proposal was approved. Regenerate and re-approve before executing.'
-    );
-  }
-
-  // 6. Parse unified diff & guard against touching unauthorized paths
-  const parsedPatches = parsePatch(proposal.unifiedDiff);
-  if (parsedPatches.length === 0) {
-    throw new AppError(400, 'INVALID_UNIFIED_DIFF', 'Unable to parse unified diff.');
-  }
-
-  const allowedFiles = new Set(proposal.targetFiles.map((p) => p.replace(/^\/+/, '')));
-  const featureBranch = buildSafeFeatureBranchName(proposal.id);
-  if (featureBranch === repository.defaultBranch) {
-    throw new AppError(500, 'UNSAFE_BRANCH_TARGET', 'Refusing to write directly to default branch.');
-  }
-
-  const diffHash = crypto.createHash('sha256').update(proposal.unifiedDiff).digest('hex');
-
-  const execution = await createGitHubExecution(uid, {
-    proposalId: proposal.id,
-    repositoryId: repository.id,
-    approvalReviewId: approvalReview.id,
-    baseBranch: repository.defaultBranch,
-    baseCommitSha: currentHeadSha,
-    featureBranch,
-    diffHash,
+  // 1. Atomically claim the approved proposal with a random expiring lease
+  const claim = await claimApprovedProposalForExecution(uid, {
+    proposalId: input.proposalId,
+    repositoryId: input.repositoryId,
   });
 
+  if (claim.alreadyCompleted) {
+    return claim.execution;
+  }
+
+  const {
+    proposal,
+    approvalReview,
+    execution,
+    leaseToken,
+    repository,
+    installation,
+  } = claim;
+
+  let currentStatus = execution.executionStatus;
+
+  const failLeaseSafely = async (err: unknown): Promise<never> => {
+    const safeMsg =
+      err instanceof AppError
+        ? err.message
+        : 'GitHub execution failed while applying the approved change.';
+    if (
+      currentStatus === 'pending' ||
+      currentStatus === 'branch_created' ||
+      currentStatus === 'committed'
+    ) {
+      await updateGitHubExecutionFenced(uid, {
+        executionId: execution.id,
+        leaseToken,
+        expectedStatuses: [currentStatus],
+        nextStatus: 'failed',
+        safeFailureMessage: safeMsg,
+      }).catch(() => undefined);
+    }
+    throw err;
+  };
+
   try {
-    // 7. Create isolated feature branch
-    await createFeatureBranch(token, repository.fullName, featureBranch, currentHeadSha);
-    await updateGitHubExecution(uid, execution.id, { executionStatus: 'branch_created' });
+    // 2. Scan diff for potential secrets BEFORE calling any GitHub write endpoint
+    const diffSecrets = scanTextForSecrets(proposal.unifiedDiff!);
+    if (diffSecrets.length > 0) {
+      throw new AppError(
+        422,
+        'SECRET_DETECTED_IN_PATCH',
+        `Execution blocked: ${diffSecrets.length} potential secret pattern(s) detected in the proposed diff.`
+      );
+    }
 
-    // 8. Apply ONLY approved file patches & rescan resulting content
-    let latestCommitSha = currentHeadSha;
-    for (const filePatch of parsedPatches) {
-      const targetPath = (filePatch.newFileName ?? filePatch.oldFileName ?? '')
-        .replace(/^[ab]\//, '')
-        .replace(/^\/+/, '');
-      if (!targetPath || targetPath.includes('..') || targetPath.includes('\\')) {
-        throw new AppError(400, 'INVALID_PATCH_PATH', 'Patch contains an unsafe target path.');
-      }
-      if (allowedFiles.size > 0 && !allowedFiles.has(targetPath)) {
-        throw new AppError(
-          403,
-          'UNAPPROVED_FILE_IN_PATCH',
-          `Patch modifies "${targetPath}" which is not in the approved target file list.`
-        );
-      }
+    // 3. Strictly parse & authorize unified diff against non-empty target allowlist
+    const authorizedPatches = parseAndAuthorizeUnifiedDiff(
+      proposal.unifiedDiff!,
+      proposal.targetFiles
+    );
 
-      const existing = await getRepositoryFileContent(
+    const featureBranch = validateBranchName(execution.featureBranch);
+    if (featureBranch === repository.defaultBranch) {
+      throw new AppError(
+        500,
+        'UNSAFE_BRANCH_TARGET',
+        'Refusing to write directly to the default branch.'
+      );
+    }
+
+    // 4. Mint short-lived installation token and verify actual permissions
+    const { token, permissions } = await mintInstallationAccessToken(
+      installation.installationId
+    );
+    assertGitHubWritePermissions(permissions);
+
+    // 5. Reconcile any existing PR for this deterministic branch FIRST (handles crash after PR open)
+    const existingPr = await findPullRequestByHeadBranch(
+      token,
+      repository.fullName,
+      featureBranch
+    );
+    if (existingPr) {
+      await assertActiveExecutionLease(uid, {
+        executionId: execution.id,
+        leaseToken,
+        proposalId: proposal.id,
+        expectedVersion: proposal.version,
+        expectedContentHash: proposal.contentHash,
+      });
+      // Walk legal transition chain to terminal pr_opened
+      if (currentStatus === 'pending') {
+        await updateGitHubExecutionFenced(uid, {
+          executionId: execution.id,
+          leaseToken,
+          expectedStatuses: ['pending'],
+          nextStatus: 'branch_created',
+        });
+        currentStatus = 'branch_created';
+      }
+      return updateGitHubExecutionFenced(uid, {
+        executionId: execution.id,
+        leaseToken,
+        expectedStatuses: [currentStatus],
+        nextStatus: 'pr_opened',
+        commitSha: existingPr.headSha ?? undefined,
+        prNumber: existingPr.number,
+        prUrl: existingPr.htmlUrl,
+      });
+    }
+
+    // 6. Verify exact authoritative base commit SHA (NO client override!)
+    const approvedBaseSha = normalizeFullCommitSha(proposal.baseCommitSha);
+    const currentHeadSha = await getBranchHeadSha(
+      token,
+      repository.fullName,
+      repository.defaultBranch
+    );
+    if (currentHeadSha !== approvedBaseSha) {
+      throw new AppError(
+        409,
+        'STALE_BASE_COMMIT',
+        'The repository default branch has moved since this proposal was approved. Regenerate and re-approve before executing.'
+      );
+    }
+
+    // 7. Create or reconcile deterministic feature branch
+    await assertActiveExecutionLease(uid, {
+      executionId: execution.id,
+      leaseToken,
+      proposalId: proposal.id,
+      expectedVersion: proposal.version,
+      expectedContentHash: proposal.contentHash,
+    });
+
+    const existingBranchSha = await getBranchHeadShaOrNull(
+      token,
+      repository.fullName,
+      featureBranch
+    );
+    if (!existingBranchSha) {
+      await createFeatureBranch(
+        token,
+        repository.fullName,
+        featureBranch,
+        approvedBaseSha
+      );
+    }
+
+    await updateGitHubExecutionFenced(uid, {
+      executionId: execution.id,
+      leaseToken,
+      expectedStatuses: ['pending'],
+      nextStatus: 'branch_created',
+    });
+    currentStatus = 'branch_created';
+
+    // 8. Apply ONLY approved file patches; re-read feature branch state for idempotent recovery
+    let latestCommitSha = existingBranchSha ?? approvedBaseSha;
+    let appliedAnyCommit = false;
+
+    for (const { targetPath, filePatch } of authorizedPatches) {
+      await assertActiveExecutionLease(uid, {
+        executionId: execution.id,
+        leaseToken,
+        proposalId: proposal.id,
+        expectedVersion: proposal.version,
+        expectedContentHash: proposal.contentHash,
+      });
+
+      const baseFile = await getRepositoryFileContent(
         token,
         repository.fullName,
         targetPath,
-        currentHeadSha
+        approvedBaseSha
       );
 
-      const patchedContent = applyPatch(existing.content, filePatch);
-      if (patchedContent === false) {
+      const expectedPatchedContent = applyPatch(baseFile.content, filePatch);
+      if (expectedPatchedContent === false) {
         throw new AppError(
           409,
           'PATCH_APPLY_FAILED',
@@ -175,7 +325,7 @@ export async function executeApprovedProposalOnGitHub(
         );
       }
 
-      const fileSecrets = scanTextForSecrets(patchedContent);
+      const fileSecrets = scanTextForSecrets(expectedPatchedContent);
       if (fileSecrets.length > 0) {
         throw new AppError(
           422,
@@ -184,61 +334,103 @@ export async function executeApprovedProposalOnGitHub(
         );
       }
 
+      // If recovering on an existing branch, check whether this file was already committed
+      let currentBranchFileSha = baseFile.sha;
+      if (existingBranchSha) {
+        const branchFile = await getRepositoryFileContent(
+          token,
+          repository.fullName,
+          targetPath,
+          featureBranch
+        );
+        if (branchFile.content === expectedPatchedContent) {
+          // Already applied cleanly on the deterministic branch during an interrupted attempt
+          continue;
+        }
+        currentBranchFileSha = branchFile.sha;
+      }
+
       const commit = await commitSingleFileToBranch(token, repository.fullName, {
         branch: featureBranch,
         path: targetPath,
-        content: patchedContent,
+        content: expectedPatchedContent,
         message: `fix(sitepilot): ${proposal.title.slice(0, 72)}`,
-        currentFileSha: existing.sha,
+        currentFileSha: currentBranchFileSha,
       });
       latestCommitSha = commit.commitSha;
+      appliedAnyCommit = true;
     }
 
-    await updateGitHubExecution(uid, execution.id, {
-      executionStatus: 'committed',
+    if (!appliedAnyCommit && (!existingBranchSha || existingBranchSha === approvedBaseSha)) {
+      throw new AppError(
+        409,
+        'NO_CHANGES_APPLIED',
+        'No file changes were committed to the feature branch; refusing to open a pull request.'
+      );
+    }
+
+    await updateGitHubExecutionFenced(uid, {
+      executionId: execution.id,
+      leaseToken,
+      expectedStatuses: ['branch_created'],
+      nextStatus: 'committed',
       commitSha: latestCommitSha,
     });
+    currentStatus = 'committed';
 
-    // 9. Open Pull Request (NEVER auto-merge)
-    const pr = await openPullRequest(token, repository.fullName, {
-      title: input.prTitle ?? `SitePilot AI: ${proposal.title}`.slice(0, 120),
-      body: [
-        '## Summary',
-        proposal.problem,
-        '',
-        '## Proposed Change',
-        proposal.proposedChange,
-        '',
-        '## Validation Plan',
-        proposal.validationPlan,
-        '',
-        '## Audit Trail',
-        `- Proposal ID: \`${proposal.id}\``,
-        `- Approval Review ID: \`${approvalReview.id}\``,
-        `- Approved Content Hash: \`${proposal.contentHash}\``,
-        `- Base Commit: \`${currentHeadSha}\``,
-        '',
-        '> Opened automatically after explicit human approval in SitePilot AI. This PR will never be auto-merged.',
-      ].join('\n'),
-      headBranch: featureBranch,
-      baseBranch: repository.defaultBranch,
+    // 9. Re-check lease + PR existence immediately before opening Pull Request (NEVER auto-merge)
+    await assertActiveExecutionLease(uid, {
+      executionId: execution.id,
+      leaseToken,
+      proposalId: proposal.id,
+      expectedVersion: proposal.version,
+      expectedContentHash: proposal.contentHash,
     });
 
-    return updateGitHubExecution(uid, execution.id, {
-      executionStatus: 'pr_opened',
+    const raceCheckPr = await findPullRequestByHeadBranch(
+      token,
+      repository.fullName,
+      featureBranch
+    );
+    const pr =
+      raceCheckPr ??
+      (await openPullRequest(token, repository.fullName, {
+        title: input.prTitle ?? `SitePilot AI: ${proposal.title}`.slice(0, 120),
+        body: [
+          '## Summary',
+          proposal.problem,
+          '',
+          '## Proposed Change',
+          proposal.proposedChange,
+          '',
+          '## Expected Benefit',
+          proposal.expectedBenefit,
+          '',
+          '## Validation Plan',
+          proposal.validationPlan,
+          '',
+          '## Audit Trail',
+          `- Proposal ID: \`${proposal.id}\``,
+          `- Approval Review ID: \`${approvalReview.id}\``,
+          `- Approved Content Hash: \`${proposal.contentHash}\``,
+          `- Approved Base Commit: \`${approvedBaseSha}\``,
+          '',
+          '> Opened automatically after explicit human approval in SitePilot AI. This PR will never be auto-merged.',
+        ].join('\n'),
+        headBranch: featureBranch,
+        baseBranch: repository.defaultBranch,
+      }));
+
+    return await updateGitHubExecutionFenced(uid, {
+      executionId: execution.id,
+      leaseToken,
+      expectedStatuses: ['committed'],
+      nextStatus: 'pr_opened',
       commitSha: latestCommitSha,
       prNumber: pr.number,
       prUrl: pr.htmlUrl,
     });
   } catch (err) {
-    const safeMsg =
-      err instanceof AppError
-        ? err.message
-        : 'GitHub execution failed while applying the approved change.';
-    await updateGitHubExecution(uid, execution.id, {
-      executionStatus: 'failed',
-      safeFailureMessage: safeMsg,
-    });
-    throw err;
+    return failLeaseSafely(err);
   }
 }

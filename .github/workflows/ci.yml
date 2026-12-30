@@ -9,12 +9,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: sitepilot-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         env:
           POSTGRES_DB: sitepilot
           POSTGRES_USER: postgres
@@ -28,15 +33,57 @@ jobs:
           --health-retries=10
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - name: Checkout repository (full history for range checks)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          fetch-depth: 0
+
+      - name: Setup Node.js 26.15.1 LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
           cache: npm
 
-      - name: Install dependencies
+      - name: Check whitespace and patch hygiene on commit range
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
+            git diff --check "${PR_BASE_SHA}...${PR_HEAD_SHA}"
+          elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git diff --check "${PUSH_BEFORE_SHA}..HEAD"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            git diff --check HEAD~1..HEAD
+          else
+            echo "Initial single-commit history; skipping range diff check."
+          fi
+
+      - name: Install dependencies (lockfile-strict)
         run: npm ci
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit all dependencies including dev tooling (high/critical gate)
+        run: npm audit --audit-level=high
+
+      - name: Static secret scan across tracked repository
+        run: |
+          if git grep -nE -e '-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9_]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b|\bAIza[0-9A-Za-z\-_]{35,}|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\b(sk|rk)_live_[0-9A-Za-z]{20,}\b|\bxox[baprs]-[0-9A-Za-z-]{10,}\b' -- . ':!*.md' ':!tests/security/security-controls.test.ts' ':!tests/unit/ai-prompts-and-mapping.test.ts'; then
+            echo "::error::Potential committed secret token detected."
+            exit 1
+          fi
+          # Check quoted and unquoted credential assignments across source, env, and test files (skipping explicit placeholder prefixes & process.env refs)
+          MATCHES="$(git grep -nE -e '(^|[^A-Za-z0-9_])(API_KEY|API_SECRET|CLIENT_SECRET|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN|WEBHOOK_SECRET|PASSWORD)[[:space:]]*[:=][[:space:]]*['"'"'"]?[A-Za-z0-9_./+=:@!-]{16,}['"'"'"]?' -- . ':!*.md' ':!package-lock.json' ':!tests/security/security-controls.test.ts' | grep -vE '[:=][[:space:]]*['"'"'"]?(process\.env\.|your-|replace-with|change_me|placeholder|ci-only|mock-|dummy-|REDACTED|local_dev_)' || true)"
+          if [ -n "$MATCHES" ]; then
+            echo "$MATCHES"
+            echo "::error::Potential hardcoded credential assignment detected."
+            exit 1
+          fi
+          echo "Secret scan passed."
 
       - name: Typecheck
         run: npm run typecheck
@@ -47,25 +94,35 @@ jobs:
       - name: Unit & Security Tests
         run: npm test
 
-      - name: Bootstrap DB roles & apply Flyway migrations
+      - name: Bootstrap DB roles (app + webhook) & apply Flyway V1-V4 migrations
         env:
           PGPASSWORD: ci_superuser_password
         run: |
           psql -h 127.0.0.1 -U postgres -d sitepilot -f sql/init/00-roles.sql
           docker run --rm --network host \
             -v "$PWD/sql/migrations:/flyway/sql:ro" \
-            flyway/flyway:11-alpine \
+            flyway/flyway:11-alpine@sha256:df06535dfd6559ae5f0628c4761013dfa4ea6a30cf6e34294931d8091f55a18f \
             -url=jdbc:postgresql://127.0.0.1:5432/sitepilot \
             -user=sitepilot_owner \
             -password=local_dev_owner_password_change_me \
             -locations=filesystem:/flyway/sql \
             -placeholderReplacement=false \
             migrate
+          docker run --rm --network host \
+            -v "$PWD/sql/migrations:/flyway/sql:ro" \
+            flyway/flyway:11-alpine@sha256:df06535dfd6559ae5f0628c4761013dfa4ea6a30cf6e34294931d8091f55a18f \
+            -url=jdbc:postgresql://127.0.0.1:5432/sitepilot \
+            -user=sitepilot_owner \
+            -password=local_dev_owner_password_change_me \
+            -locations=filesystem:/flyway/sql \
+            -placeholderReplacement=false \
+            info
 
-      - name: PostgreSQL Integration Tests
+      - name: PostgreSQL 18 Integration, RLS & Webhook-Role Tests
         env:
+          RUN_PG_TESTS: 'true'
           DATABASE_URL: postgresql://sitepilot_app:local_dev_app_password_change_me@127.0.0.1:5432/sitepilot
-          TEST_DATABASE_ADMIN_URL: postgresql://postgres:ci_superuser_password@127.0.0.1:5432/sitepilot
+          DATABASE_WEBHOOK_URL: postgresql://sitepilot_webhook:local_dev_webhook_password_change_me@127.0.0.1:5432/sitepilot
         run: npm run test:integration
 
       - name: Production Build
@@ -75,3 +132,122 @@ jobs:
           NEXT_PUBLIC_FIREBASE_PROJECT_ID: placeholder
           NEXT_PUBLIC_FIREBASE_APP_ID: 1:000000000000:web:placeholder
         run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright Desktop & Mobile E2E (public & authz gates)
+        run: npm run test:e2e -- tests/e2e/public-and-nav.spec.ts
+
+      - name: Upload Playwright Report & Traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  authenticated-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: verify
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        env:
+          POSTGRES_DB: sitepilot
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_superuser_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d sitepilot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 26.15.1 LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+          cache: npm
+
+      - name: Install dependencies (lockfile-strict)
+        run: npm ci
+
+      - name: Bootstrap DB roles & apply Flyway V1-V4 migrations
+        env:
+          PGPASSWORD: ci_superuser_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d sitepilot -f sql/init/00-roles.sql
+          docker run --rm --network host \
+            -v "$PWD/sql/migrations:/flyway/sql:ro" \
+            flyway/flyway:11-alpine@sha256:df06535dfd6559ae5f0628c4761013dfa4ea6a30cf6e34294931d8091f55a18f \
+            -url=jdbc:postgresql://127.0.0.1:5432/sitepilot \
+            -user=sitepilot_owner \
+            -password=local_dev_owner_password_change_me \
+            -locations=filesystem:/flyway/sql \
+            -placeholderReplacement=false \
+            migrate
+
+      - name: Build app with Firebase Auth Emulator config
+        env:
+          NEXT_PUBLIC_FIREBASE_API_KEY: demo-ci-emulator-api-key
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo-sitepilot-ci.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-sitepilot-ci
+          NEXT_PUBLIC_FIREBASE_APP_ID: 1:000000000000:web:demositepilotci
+          NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run authenticated E2E against pinned Firebase Auth Emulator
+        env:
+          PLAYWRIGHT_AUTH_E2E: 'true'
+          APP_URL: http://127.0.0.1:3000
+          DATABASE_URL: postgresql://sitepilot_app:local_dev_app_password_change_me@127.0.0.1:5432/sitepilot
+          DATABASE_WEBHOOK_URL: postgresql://sitepilot_webhook:local_dev_webhook_password_change_me@127.0.0.1:5432/sitepilot
+          FIREBASE_PROJECT_ID: demo-sitepilot-ci
+          FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+          NEXT_PUBLIC_FIREBASE_API_KEY: demo-ci-emulator-api-key
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo-sitepilot-ci.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-sitepilot-ci
+          NEXT_PUBLIC_FIREBASE_APP_ID: 1:000000000000:web:demositepilotci
+          NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+          CSRF_SECRET: ci-only-ephemeral-csrf-secret-value-123456
+        run: |
+          echo '{"emulators":{"auth":{"host":"127.0.0.1","port":9099}}}' > /tmp/firebase.ci.json
+          PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/pw-auth-results.json \
+            ./node_modules/.bin/firebase emulators:exec --config /tmp/firebase.ci.json --only auth --project demo-sitepilot-ci "npx playwright test tests/e2e/authenticated-workflows.spec.ts --reporter=list,json"
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("/tmp/pw-auth-results.json", "utf8"));
+            const stats = report.stats || {};
+            console.log("Authenticated E2E stats:", JSON.stringify(stats));
+            if ((stats.expected || 0) !== 2) {
+              console.error("Expected exactly 2 authenticated E2E runs (desktop + mobile).");
+              process.exit(1);
+            }
+            if ((stats.skipped || 0) > 0 || (stats.unexpected || 0) > 0 || (stats.flaky || 0) > 0) {
+              console.error("Authenticated E2E reported skipped, flaky, or unexpected/failed tests.");
+              process.exit(1);
+            }
+          '
+
+      - name: Upload Authenticated Playwright Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-auth-report
+          path: |
+            playwright-report/
+            test-results/
+            /tmp/pw-auth-results.json
+          retention-days: 14

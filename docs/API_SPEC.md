@@ -61,12 +61,16 @@ All authenticated routes return `Cache-Control: no-store, max-age=0`, validate r
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` / `POST` | `/api/github/installations` | List or verify/connect a GitHub App installation |
-| `DELETE` | `/api/github/installations/[id]` | Disconnect installation and clear repo selections |
-| `GET` | `/api/github/repositories` | List connected repositories |
-| `POST` | `/api/github/repositories/select` | Toggle selection / link repository to a site |
-| `GET` | `/api/github/repositories/[id]/tree` | Retrieve bounded file tree |
-| `GET` | `/api/github/repositories/[id]/file?path=` | Read bounded file content (max 256 KiB, path traversal blocked) |
+| `GET` | `/api/github/installations` | List connected GitHub App installations and OAuth configuration status |
+| `POST` | `/api/github/installations` | **Disabled (`405 DIRECT_INSTALLATION_BIND_DISABLED`)** — use verified OAuth flow |
+| `POST` | `/api/github/connect/start` | Issue single-use, expiring, SHA-256-hashed OAuth state bound to the authenticated SitePilot UID |
+| `GET` | `/api/github/callback` | Verify GitHub OAuth code, `GET /user`, paginated `GET /user/installations`, `app_id`, org-admin policy, and sync repos |
+| `GET` | `/github/setup` | Dedicated GitHub App Setup URL page (treats `installation_id`/`setup_action` strictly as untrusted hints; launches OAuth via `/api/github/connect/start`) |
+| `DELETE` | `/api/github/installations/[id]` | Disconnect installation and soft-remove repo selections |
+| `GET` | `/api/github/repositories` | List active connected repositories (excludes soft-removed repos) |
+| `POST` | `/api/github/repositories/select` | Toggle selection / link repository to an active site (rejects removed repos, inactive installs, archived sites) |
+| `GET` | `/api/github/repositories/[id]/tree` | Retrieve bounded file tree (requires active install + `contents:read` permission) |
+| `GET` | `/api/github/repositories/[id]/file?path=` | Read bounded file content (max 256 KiB, strict POSIX `path-guard`, `contents:read` permission) |
 | `POST` | `/api/github/map-finding` | Heuristic finding-to-code mapping with explicit uncertainty note |
-| `POST` | `/api/github/code-proposal` | Generate AI unified diff proposal saved as `PENDING_APPROVAL` |
-| `POST` | `/api/github/webhook` | HMAC-SHA256 verified GitHub App webhook receiver |
+| `POST` | `/api/github/code-proposal` | Generate AI unified diff proposal saved as `PENDING_APPROVAL` (deduplicated target & edit paths) |
+| `POST` | `/api/github/webhook` | HMAC-SHA256 verified, delivery-deduplicated GitHub App webhook receiver (`sitepilot_webhook` DB role) |

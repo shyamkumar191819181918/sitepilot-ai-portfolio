@@ -39,7 +39,8 @@ export type GitHubExecutionStatus =
   | 'branch_created'
   | 'committed'
   | 'pr_opened'
-  | 'failed';
+  | 'failed'
+  | 'abandoned';
 
 export interface Profile {
   uid: string;
@@ -266,12 +267,16 @@ export interface GitHubInstallation {
   id: string;
   ownerUid: string;
   installationId: number;
+  accountId: number | null;
   accountLogin: string;
   accountType: 'User' | 'Organization';
+  verifiedGitHubUserId: number | null;
+  appId: number | null;
   status: GitHubInstallationStatus;
   permissionsJson: Record<string, unknown>;
   metadataJson: Record<string, unknown>;
   connectedAt: string;
+  suspendedAt: string | null;
   disconnectedAt: string | null;
   updatedAt: string;
 }
@@ -287,6 +292,7 @@ export interface GitHubRepository {
   isSelected: boolean;
   siteId: string | null;
   metadataJson: Record<string, unknown>;
+  removedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -305,6 +311,9 @@ export interface GitHubExecution {
   prNumber: number | null;
   prUrl: string | null;
   executionStatus: GitHubExecutionStatus;
+  leaseToken: string | null;
+  leaseExpiresAt: string | null;
+  heartbeatAt: string | null;
   safeFailureMessage: string | null;
   createdAt: string;
   updatedAt: string;

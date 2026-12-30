@@ -1,9 +1,14 @@
 import { authenticateRequest } from '@/lib/auth/session';
-import { getGitHubRepositoryWithInstallation } from '@/lib/db/repositories/github';
 import {
+  assertInstallationStatusActive,
+  getGitHubRepositoryWithInstallation,
+} from '@/lib/db/repositories/github';
+import {
+  assertGitHubReadPermission,
   getRepositoryFileContent,
   mintInstallationAccessToken,
 } from '@/lib/github/app-client';
+import { normalizeAndValidateRepoPath } from '@/lib/github/path-guard';
 import { jsonError, jsonOk } from '@/lib/security/http';
 import { AppError } from '@/lib/utils/errors';
 
@@ -16,21 +21,28 @@ export async function GET(
   try {
     const auth = await authenticateRequest(request);
     const { id } = await context.params;
-    const filePath = new URL(request.url).searchParams.get('path');
-    if (!filePath) {
+    const rawPath = new URL(request.url).searchParams.get('path');
+    if (!rawPath) {
       throw new AppError(400, 'MISSING_FILE_PATH', 'Query parameter "path" is required.');
     }
+    const cleanPath = normalizeAndValidateRepoPath(rawPath);
+
     const bundle = await getGitHubRepositoryWithInstallation(auth.user.uid, id);
     if (!bundle) throw new AppError(404, 'REPOSITORY_NOT_FOUND', 'Repository not found.');
-    if (bundle.installation.status !== 'active') {
-      throw new AppError(409, 'INSTALLATION_INACTIVE', 'GitHub App installation is disconnected.');
+    if (bundle.repository.removedAt !== null) {
+      throw new AppError(409, 'REPOSITORY_REMOVED', 'This repository is no longer accessible through the GitHub installation.');
     }
+    assertInstallationStatusActive(bundle.installation.status);
 
-    const { token } = await mintInstallationAccessToken(bundle.installation.installationId);
+    const { token, permissions } = await mintInstallationAccessToken(
+      bundle.installation.installationId
+    );
+    assertGitHubReadPermission(permissions);
+
     const file = await getRepositoryFileContent(
       token,
       bundle.repository.fullName,
-      filePath,
+      cleanPath,
       bundle.repository.defaultBranch
     );
     return jsonOk({ file });
