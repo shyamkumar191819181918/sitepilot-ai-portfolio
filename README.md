@@ -25,32 +25,40 @@ SitePilot AI is a clean-room, full-stack website auditing and controlled improve
 | Frontend / Server | Next.js App Router, React, TypeScript, Tailwind CSS |
 | Authentication | Firebase Authentication + Firebase Admin SDK |
 | Database | PostgreSQL 18 (`pg` + Google Cloud SQL Connector) |
-| Schema Migrations | Flyway (strict separation of `sitepilot_owner` and `sitepilot_app` roles) |
+| Schema Migrations | Flyway `V1`–`V4` (strict separation of `sitepilot_owner`, `sitepilot_app`, and `sitepilot_webhook` roles) |
 | AI | Google Gemini (`@google/genai` Interactions API) |
 | Auditing | Google PageSpeed Insights API v5 |
 | Source Control Integration | GitHub App REST API + HMAC-SHA256 webhooks |
 | Testing | Vitest (unit, security, PostgreSQL 18 integration) + Playwright (desktop & mobile) |
-| Hosting Target | Google Cloud Run + Cloud SQL + Secret Manager |
+| Hosting Target | Google Cloud Run + Cloud SQL + Secret Manager *(reference only — not deployed for academic submission)* |
+
+## External Integration Verification Status
+
+All external integrations are implemented in production code with strict validation and honest unconfigured-provider errors (`503`). In the cloud verification environment without live external keys:
+
+- **Live verified locally:** PostgreSQL `18.7` (`sitepilot_owner`, `sitepilot_app`, `sitepilot_webhook`, Flyway `V1`–`V4`, forced RLS on all 16 application tables).
+- **Emulated / mocked only:** Firebase Authentication (local Auth Emulator), PageSpeed Insights v5 (`fetch`/`dns.lookup` stubs), Gemini Interactions API (`@google/genai` mock), and GitHub App OAuth/API/PR/webhooks (local mock HTTP server).
+- **Not yet live-tested:** Live Firebase project, live PageSpeed Insights API, live Gemini API, live GitHub App OAuth/webhooks/PRs, and Cloud Run/Cloud SQL deployment. See [External Integration Verification Report](docs/EXTERNAL_INTEGRATION_VERIFICATION.md) for exact evidence and missing prerequisites.
 
 ## Quick Start (Local Development)
 
 ### Prerequisites
-- Node.js >= 26.0.0 (`26.15.1` Active LTS pinned in `.node-version`) and npm >= 10.0.0
-- Docker & Docker Compose (for PostgreSQL 18 + Flyway)
+- Node.js `26.15.1` Active LTS (pinned in `.node-version`; `package.json` requires `>= 26.0.0`) and npm >= 10.0.0
+- Docker & Docker Compose (for PostgreSQL 18 + Flyway 11)
 
 ### 1. Install Dependencies & Configure Environment
 ```bash
-npm install
+npm ci
 cp .env.example .env.local
 ```
 Fill in `.env.local` with your Firebase, Gemini, PageSpeed Insights, and (optionally) GitHub App credentials. Never commit `.env.local`.
 
-### 2. Start PostgreSQL 18 & Apply Flyway Migrations
+### 2. Start PostgreSQL 18 & Apply Flyway V1–V4 Migrations
 ```bash
 docker compose up -d --wait postgres
 docker compose run --rm flyway migrate
 ```
-See [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md) for details on role separation (`sitepilot_owner` vs `sitepilot_app`).
+See [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md) for details on role separation (`sitepilot_owner`, `sitepilot_app`, and `sitepilot_webhook`).
 
 ### 3. Run the Application
 ```bash
@@ -61,14 +69,18 @@ Open `http://localhost:3000`. Health check is available at `GET /api/health`.
 ## Testing & Verification Commands
 
 ```bash
-npm run typecheck          # Strict TypeScript checking
-npm run lint               # ESLint checks
-npm test                   # Unit & security tests
-RUN_PG_TESTS=true npm run test:integration   # Real PostgreSQL 18 RLS, archival & concurrency tests
-npm run test:e2e           # Playwright desktop & mobile checks
-npm run build              # Production Next.js standalone build
-git diff --check           # Whitespace & conflict marker check
+npm run typecheck                                        # Strict TypeScript checking
+npm run lint                                             # ESLint checks
+npm test                                                 # Unit & security tests
+RUN_PG_TESTS=true npm run test:integration               # Real PostgreSQL 18 RLS, webhook role & route tests
+npm run test:e2e -- tests/e2e/public-and-nav.spec.ts     # Public desktop & mobile Playwright E2E
+npm run build                                            # Production Next.js standalone build
+npm audit --omit=dev --audit-level=high                  # Production dependency audit
+npm audit --audit-level=high                             # Full dependency audit (including dev tooling)
+git diff --check                                         # Whitespace & conflict marker check
 ```
+
+For authenticated Firebase Auth Emulator E2E (`PLAYWRIGHT_AUTH_E2E=true`), see [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md).
 
 ## Documentation
 
@@ -79,6 +91,7 @@ git diff --check           # Whitespace & conflict marker check
 - [Security Architecture](docs/SECURITY.md)
 - [Development Guide](docs/DEVELOPMENT_GUIDE.md)
 - [Deployment Guide (Cloud Run + Cloud SQL)](docs/DEPLOYMENT_GUIDE.md)
+- [External Integration Verification](docs/EXTERNAL_INTEGRATION_VERIFICATION.md)
 - [Decision Log](docs/DECISION_LOG.md)
 - [Build Progress](docs/BUILD_PROGRESS.md)
 - [Known Limitations](docs/KNOWN_LIMITATIONS.md)

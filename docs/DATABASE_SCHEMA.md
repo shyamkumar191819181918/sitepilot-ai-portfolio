@@ -1,8 +1,9 @@
 # SitePilot AI — Database Schema & Security
 
-Database engine: **PostgreSQL 18.x**
-Migration owner: **Flyway** (`sql/migrations/V1__initial_schema.sql`, `sql/migrations/V2__rls_and_grants.sql`)
-Runtime role: **`sitepilot_app`** (`NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`, no `DELETE` on retained history tables).
+- Database engine: **PostgreSQL 18.x**
+- Migration owner: **`sitepilot_owner`** via **Flyway** (`V1__initial_schema.sql`, `V2__rls_and_grants.sql`, `V3__security_hardening.sql`, `V4__webhook_column_privileges.sql`)
+- Runtime role: **`sitepilot_app`** (`NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`, no `DELETE` on retained history tables, zero access to `github_webhook_deliveries`).
+- Webhook role: **`sitepilot_webhook`** (`NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`, restricted strictly to `github_webhook_deliveries`, `github_installations`, and `github_repositories`, with column-level `UPDATE` privileges).
 
 ## Tables Overview
 
