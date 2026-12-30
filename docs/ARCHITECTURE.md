@@ -10,7 +10,9 @@ flowchart LR
   API --> Auth["Auth Guard (Firebase Admin + CSRF)"]
   API --> Services["Domain Services (Scanner, AI, GitHub Executor)"]
   Services --> Repos["PostgreSQL Repositories (src/lib/db)"]
-  Repos --> PG["PostgreSQL 18 (RLS + Restricted Role)"]
+  Repos --> PG["PostgreSQL 18 (FORCE RLS, V1-V4: owner / app / webhook roles)"]
+  API --> WH["POST /api/github/webhook (HMAC + Delivery Dedup)"]
+  WH --> PG
   Services --> PSI["PageSpeed Insights API v5"]
   Services --> Gemini["Google Gemini (@google/genai)"]
   Services --> GH["GitHub App REST API"]
@@ -45,6 +47,9 @@ flowchart TD
   Verify --> Active["assertActiveProfile(FOR SHARE)"]
   Active --> Query["Parameterized SQL + Explicit owner_uid predicate"]
   Query --> RLS["PostgreSQL FORCE ROW LEVEL SECURITY"]
+  WH["withWebhookTransaction(installationId)"] --> WHCfg["SELECT set_config('app.webhook_installation_id', id, true)"]
+  WHCfg --> WHRole["sitepilot_webhook (column-level UPDATE, V4)"]
+  WHRole --> RLS
 ```
 
 ## 4. Scanning Orchestration (No External Calls in DB Transactions)
@@ -97,14 +102,15 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TD
-  Start["POST /api/fixes/:id/execute"] --> Verify["Verify APPROVED status + content hash"]
-  Verify --> Secret["scanTextForSecrets(unifiedDiff)"]
+  Start["POST /api/fixes/:id/execute"] --> Verify["Verify APPROVED status + content hash + repo binding"]
+  Verify --> Lease["Acquire fenced execution lease (github_executions)"]
+  Lease --> Secret["scanTextForSecrets(unifiedDiff)"]
   Secret --> Token["Mint short-lived GitHub App installation token"]
   Token --> Base["Verify default branch HEAD == approved baseCommitSha"]
-  Base --> Branch["Create isolated feature branch (sitepilot/fix-...)"]
+  Base --> Branch["Create/reconcile feature branch (sitepilot/fix-...)"]
   Branch --> Patch["Apply ONLY approved targetFiles + rescan result"]
-  Patch --> PR["Open Pull Request (never auto-merge)"]
-  PR --> Audit["Record github_executions row"]
+  Patch --> PR["Open/reconcile Pull Request (never auto-merge)"]
+  PR --> Audit["Fenced update of github_executions (pr_opened)"]
 ```
 
 ## 8. Production Deployment Topology

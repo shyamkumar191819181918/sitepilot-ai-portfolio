@@ -1,7 +1,7 @@
 # SitePilot AI — Known Limitations & Residual Risks
 
 1. **External Credentials Required for Live Integrations**:
-   - Firebase Authentication, Google PageSpeed Insights, Google Gemini, and GitHub App (including `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` for OAuth verification) require owner-supplied project keys/credentials in `.env.local` or Google Secret Manager. The UI reports unconfigured providers honestly rather than mocking results.
+   - Firebase Authentication, Google PageSpeed Insights, Google Gemini, and GitHub App (including `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` for OAuth verification) require owner-supplied project keys/credentials in `.env.local` or Google Secret Manager. The UI reports unconfigured providers honestly rather than mocking results. See [`docs/EXTERNAL_INTEGRATION_VERIFICATION.md`](./EXTERNAL_INTEGRATION_VERIFICATION.md) for exact live vs. mocked/emulated verification classifications.
 2. **Cloud Deployment External Prerequisites**:
    - Live Cloud Run + Cloud SQL deployment requires selecting a billing-enabled GCP project, creating both `sitepilot_app` and `sitepilot_webhook` Cloud SQL roles, storing production secrets in Secret Manager, and configuring Firebase Authorized Domains and GitHub App OAuth callback URLs. No paid cloud resources were provisioned autonomously.
 3. **DNS-Rebinding Window**:

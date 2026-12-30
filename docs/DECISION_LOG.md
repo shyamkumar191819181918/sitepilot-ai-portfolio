@@ -11,3 +11,5 @@
 | 2026-12-29 | PostgreSQL-backed `rate_limit_buckets` for burst limiting | Enforces 5 requests / 60s consistently across horizontally scaled Cloud Run instances without adding Redis cost. |
 | 2026-12-29 | Separate `fix_proposals.status` from `github_executions.execution_status` | Never conflates human approval with external GitHub write outcome. |
 | 2026-12-29 | MIT License | Permissive, standard open-source license suitable for a public portfolio project. |
+| 2026-12-30 | Standardize on Node.js `26.15.1` Active LTS *(supersedes 2026-12-29 Node 22 entry)* | Resolves `@firebase/*` engine requirement (`>= 24.12.0`) with zero `EBADENGINE` warnings across `.node-version`, `package.json`, `Dockerfile` digest, and CI. |
+| 2026-12-30 | Add dedicated `sitepilot_webhook` role and Flyway `V3`/`V4` migrations | Isolates HMAC-verified GitHub webhooks from user-owned tables with column-level `UPDATE` grants and zero `BYPASSRLS` privileges. |
