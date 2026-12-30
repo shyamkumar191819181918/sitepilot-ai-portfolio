@@ -147,8 +147,8 @@ export default function ScanReportPage() {
               <h2 className="text-base font-semibold text-slate-900 mb-4">Lab Metrics</h2>
               <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 {Object.entries(metadata.labMetrics).map(([key, metric]) => (
-                  <div key={key} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <p className="text-[11px] font-medium uppercase text-slate-500 truncate">
+                  <div key={key} className="min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium uppercase leading-snug text-slate-500">
                       {key.replaceAll('-', ' ')}
                     </p>
                     <p className="mt-1 text-base font-bold tabular-nums text-slate-900">
@@ -183,7 +183,7 @@ export default function ScanReportPage() {
                     key={cat}
                     type="button"
                     onClick={() => setCategoryFilter(cat)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize cursor-pointer ${
+                    className={`min-h-8 rounded-md px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
                       categoryFilter === cat
                         ? 'bg-slate-900 text-white'
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200'

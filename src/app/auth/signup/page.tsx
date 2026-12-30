@@ -35,7 +35,7 @@ export default function SignupPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-12">
+    <main className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-12">
       <Link href="/" className="mb-8 flex items-center gap-2.5 text-lg font-bold text-slate-900">
         <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
           <Compass className="h-5 w-5" aria-hidden="true" />
@@ -105,6 +105,6 @@ export default function SignupPage() {
           </Link>
         </p>
       </Card>
-    </div>
+    </main>
   );
 }
