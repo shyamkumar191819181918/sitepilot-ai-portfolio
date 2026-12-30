@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
-import { Alert, Button } from '@/components/ui/primitives';
+import { Alert } from '@/components/ui/primitives';
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -115,15 +115,14 @@ export function AppShell({
               )}
             </div>
           )}
-          <Button
-            variant="ghost"
-            size="sm"
+          <button
+            type="button"
             onClick={handleLogout}
-            className="w-full justify-start text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="inline-flex min-h-9 w-full items-center justify-start gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
             Sign out
-          </Button>
+          </button>
         </div>
       </aside>
 

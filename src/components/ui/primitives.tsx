@@ -27,9 +27,9 @@ export function Button({
     ghost: 'text-slate-700 hover:bg-slate-100',
   };
   const sizes = {
-    sm: 'px-3 py-1.5 text-xs',
-    md: 'px-4 py-2 text-sm',
-    lg: 'px-5 py-2.5 text-sm',
+    sm: 'min-h-8 px-3 py-1.5 text-xs',
+    md: 'min-h-9 px-4 py-2 text-sm',
+    lg: 'min-h-10 px-5 py-2.5 text-sm',
   };
 
   return (
@@ -53,7 +53,7 @@ export function Card({
 }) {
   return (
     <div
-      className={`rounded-xl border border-slate-200 bg-white p-5 shadow-xs ${className}`}
+      className={`min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-xs ${className}`}
     >
       {children}
     </div>
