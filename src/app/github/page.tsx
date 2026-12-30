@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FileCode2, FolderGit2, GitBranch, Search, Trash2 } from 'lucide-react';
+import { FileCode2, FolderGit2, GitBranch, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { Alert, Badge, Button, Card, Input } from '@/components/ui/primitives';
@@ -21,6 +21,61 @@ interface CandidateMatch {
   reason: string;
 }
 
+const CALLBACK_MESSAGES: Record<string, { variant: 'error' | 'warning' | 'success'; text: string }> = {
+  connected: {
+    variant: 'success',
+    text: 'Verified GitHub App installation(s) connected and repositories synchronized.',
+  },
+  org_install_pending: {
+    variant: 'warning',
+    text: 'Organization installation request is pending approval by an organization owner. Once approved on GitHub, click Connect GitHub Account again to verify and bind it.',
+  },
+  oauth_denied: {
+    variant: 'error',
+    text: 'GitHub authorization was denied or canceled.',
+  },
+  oauth_missing_params: {
+    variant: 'error',
+    text: 'GitHub callback was missing required authorization parameters. Please try again.',
+  },
+  oauth_invalid_state: {
+    variant: 'error',
+    text: 'GitHub connection session expired, was already used, or belongs to a different account. Please start a fresh connection.',
+  },
+  org_admin_required: {
+    variant: 'error',
+    text: 'Organization installations require an active organization administrator role to connect.',
+  },
+  installation_suspended: {
+    variant: 'warning',
+    text: 'The selected GitHub App installation is suspended. Unsuspend it on GitHub and re-verify before connecting.',
+  },
+  installation_already_claimed: {
+    variant: 'error',
+    text: 'This GitHub installation is already reserved or connected to another SitePilot account.',
+  },
+  installation_not_authorized: {
+    variant: 'error',
+    text: 'Your authenticated GitHub user does not have access to the requested installation for this app.',
+  },
+  no_accessible_installations: {
+    variant: 'warning',
+    text: 'No installations for this GitHub App were found for your GitHub account. Install the app on GitHub first, then retry.',
+  },
+  no_eligible_installations: {
+    variant: 'warning',
+    text: 'No eligible active GitHub installations could be verified for connection.',
+  },
+  github_not_configured: {
+    variant: 'error',
+    text: 'GitHub App credentials are not configured on the server.',
+  },
+  oauth_failed: {
+    variant: 'error',
+    text: 'Could not complete verified GitHub OAuth connection. Please try again.',
+  },
+};
+
 function GitHubContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -29,8 +84,8 @@ function GitHubContent() {
   const [installations, setInstallations] = useState<GitHubInstallation[]>([]);
   const [repositories, setRepositories] = useState<GitHubRepository[]>([]);
   const [appConfigured, setAppConfigured] = useState<boolean>(false);
+  const [oauthConfigured, setOauthConfigured] = useState<boolean>(false);
   const [appSlug, setAppSlug] = useState<string | null>(null);
-  const [installationIdInput, setInstallationIdInput] = useState('');
   const [selectedRepoId, setSelectedRepoId] = useState('');
   const [tree, setTree] = useState<TreeEntry[]>([]);
   const [fileContent, setFileContent] = useState<{ path: string; content: string } | null>(null);
@@ -42,18 +97,28 @@ function GitHubContent() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const callbackError = searchParams.get('error');
+  const callbackNotice = searchParams.get('notice');
+  const callbackBanner = callbackError
+    ? CALLBACK_MESSAGES[callbackError] ?? CALLBACK_MESSAGES.oauth_failed
+    : callbackNotice
+      ? CALLBACK_MESSAGES[callbackNotice] ?? null
+      : null;
+
   const load = useCallback(async () => {
     try {
       const [iRes, rRes] = await Promise.all([
         apiFetch<{
           installations: GitHubInstallation[];
           configured: boolean;
+          oauthConfigured: boolean;
           appSlug: string | null;
         }>('/api/github/installations'),
         apiFetch<{ repositories: GitHubRepository[] }>('/api/github/repositories'),
       ]);
       setInstallations(iRes.installations);
       setAppConfigured(iRes.configured);
+      setOauthConfigured(iRes.oauthConfigured);
       setAppSlug(iRes.appSlug);
       setRepositories(rRes.repositories);
     } catch {
@@ -68,6 +133,7 @@ function GitHubContent() {
       apiFetch<{
         installations: GitHubInstallation[];
         configured: boolean;
+        oauthConfigured: boolean;
         appSlug: string | null;
       }>('/api/github/installations'),
       apiFetch<{ repositories: GitHubRepository[] }>('/api/github/repositories'),
@@ -76,6 +142,7 @@ function GitHubContent() {
         if (!active) return;
         setInstallations(iRes.installations);
         setAppConfigured(iRes.configured);
+        setOauthConfigured(iRes.oauthConfigured);
         setAppSlug(iRes.appSlug);
         setRepositories(rRes.repositories);
       })
@@ -85,27 +152,18 @@ function GitHubContent() {
     };
   }, [profile]);
 
-  const handleConnect = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleStartOAuthConnect = async (purpose: 'install_connect' | 'reconnect' = 'install_connect') => {
     setError(null);
     setNotice(null);
-    const parsedId = Number(installationIdInput.trim());
-    if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      setError('Enter a valid positive GitHub App installation ID.');
-      return;
-    }
     setBusy('connect');
     try {
-      await apiFetch('/api/github/installations', {
+      const res = await apiFetch<{ authorizeUrl: string }>('/api/github/connect/start', {
         method: 'POST',
-        json: { installationId: parsedId },
+        json: { purpose },
       });
-      setInstallationIdInput('');
-      setNotice('GitHub App installation connected and repositories synchronized.');
-      await load();
+      window.location.assign(res.authorizeUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to connect installation.');
-    } finally {
+      setError(err instanceof Error ? err.message : 'Unable to start GitHub OAuth verification.');
       setBusy(null);
     }
   };
@@ -222,15 +280,17 @@ function GitHubContent() {
   return (
     <AppShell
       title="GitHub Integration"
-      subtitle="Connect a GitHub App installation, inspect repositories, map findings to candidate source files, and draft approval-gated PR proposals."
+      subtitle="Connect a verified GitHub App installation, inspect repositories, map findings to candidate source files, and draft approval-gated PR proposals."
     >
-      {!appConfigured && (
-        <Alert variant="warning" title="GitHub App not configured on server">
-          Configure <code>GITHUB_APP_ID</code>, <code>GITHUB_APP_PRIVATE_KEY</code>, and{' '}
-          <code>GITHUB_WEBHOOK_SECRET</code> in your server environment to enable live GitHub App
-          token minting and PR creation.
+      {(!appConfigured || !oauthConfigured) && (
+        <Alert variant="warning" title="GitHub App OAuth not fully configured on server">
+          Configure <code>GITHUB_APP_ID</code>, <code>GITHUB_APP_CLIENT_ID</code>,{' '}
+          <code>GITHUB_APP_CLIENT_SECRET</code>, <code>GITHUB_APP_PRIVATE_KEY</code>, and{' '}
+          <code>GITHUB_WEBHOOK_SECRET</code> in your server environment to enable verified GitHub
+          App connection and PR creation.
         </Alert>
       )}
+      {callbackBanner && <Alert variant={callbackBanner.variant}>{callbackBanner.text}</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
       {notice && <Alert variant="success">{notice}</Alert>}
 
@@ -238,7 +298,7 @@ function GitHubContent() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
             <GitBranch className="h-4 w-4 text-slate-700" />
-            Connect GitHub App Installation
+            Verified GitHub App Connection
           </h2>
           {appSlug && (
             <a
@@ -251,31 +311,54 @@ function GitHubContent() {
             </a>
           )}
         </div>
-        <form onSubmit={handleConnect} className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="flex-1">
-            <Input
-              id="install-id"
-              label="GitHub App Installation ID"
-              value={installationIdInput}
-              onChange={(e) => setInstallationIdInput(e.target.value)}
-              placeholder="e.g. 12345678"
-            />
-          </div>
-          <Button type="submit" loading={busy === 'connect'} disabled={!appConfigured}>
-            Verify &amp; Connect
+        <p className="text-xs text-slate-600 leading-relaxed">
+          For first-time setup, click <strong>Install on GitHub</strong>; GitHub will redirect to{' '}
+          <code>/github/setup</code> without binding anything until you complete OAuth
+          verification. For existing installations, click <strong>Connect GitHub Account</strong>.
+          Arbitrary installation ID submission is disabled. Organization installations require an
+          active organization administrator role.
+        </p>
+        <div className="flex flex-wrap gap-3">
+          <Button
+            loading={busy === 'connect'}
+            disabled={!appConfigured || !oauthConfigured}
+            onClick={() => handleStartOAuthConnect('install_connect')}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            Connect GitHub Account
           </Button>
-        </form>
+          <Button
+            variant="outline"
+            disabled={!appConfigured || !oauthConfigured || busy === 'connect'}
+            onClick={() => handleStartOAuthConnect('reconnect')}
+          >
+            Re-verify &amp; Sync Installations
+          </Button>
+        </div>
 
         {installations.length > 0 && (
           <ul className="divide-y divide-slate-100 pt-2">
             {installations.map((inst) => (
-              <li key={inst.id} className="flex items-center justify-between py-2.5 text-sm">
+              <li key={inst.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
                 <div>
                   <p className="font-medium text-slate-900">{inst.accountLogin} ({inst.accountType})</p>
-                  <p className="text-xs text-slate-500">Installation #{inst.installationId}</p>
+                  <p className="text-xs text-slate-500">
+                    Installation #{inst.installationId}
+                    {inst.accountId ? ` · Account ID ${inst.accountId}` : ''}
+                  </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Badge tone={inst.status === 'active' ? 'emerald' : 'slate'}>{inst.status}</Badge>
+                  <Badge
+                    tone={
+                      inst.status === 'active'
+                        ? 'emerald'
+                        : inst.status === 'suspended'
+                          ? 'amber'
+                          : 'slate'
+                    }
+                  >
+                    {inst.status}
+                  </Badge>
                   {inst.status === 'active' && (
                     <Button
                       size="sm"

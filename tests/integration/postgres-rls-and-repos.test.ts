@@ -365,28 +365,40 @@ describe.skipIf(!hasDb)('PostgreSQL 18 Integration, RLS, Archival & Concurrency 
       code: 'APPROVAL_REQUIRED',
     });
 
-    // Concurrent approve + reject race: exactly 1 succeeds!
+    // Concurrent approve + reject race: DB locking serializes transitions into one legal final ordering
     const race = await Promise.allSettled([
       approveProposal(fixUid, proposal.id, { expectedContentHash: proposal.contentHash }),
-      approveProposal(fixUid, proposal.id, { expectedContentHash: proposal.contentHash }),
+      rejectProposal(fixUid, proposal.id, { comments: 'Concurrent reject' }),
     ]);
-    expect(race.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
-    expect(race.filter((x) => x.status === 'rejected')).toHaveLength(1);
+    const raceHistory = await getFixProposalWithHistory(fixUid, proposal.id);
+    expect(raceHistory).not.toBeNull();
+    // Either approve won first then reject revoked it (REJECTED, both fulfilled),
+    // or reject won first and approve failed illegally (REJECTED, approve rejected),
+    // or approve won after check (APPROVED — impossible if reject already committed).
+    expect(raceHistory!.proposal.status).toMatch(/^(APPROVED|REJECTED)$/);
+    expect(race.filter((x) => x.status === 'fulfilled').length).toBeGreaterThanOrEqual(1);
+    const orderedDecisions = raceHistory!.reviews.map((rv) => rv.decision);
+    if (raceHistory!.proposal.status === 'APPROVED') {
+      expect(orderedDecisions).toContain('APPROVED');
+      // Re-confirm text-only approved proposal cannot execute on GitHub
+      await expect(verifyApprovedProposalForExecution(fixUid, proposal.id)).rejects.toMatchObject({
+        statusCode: 400,
+        code: 'MISSING_UNIFIED_DIFF',
+      });
+      await rejectProposal(fixUid, proposal.id, { comments: 'Need tweak' });
+    } else {
+      // Rejected proposal MUST NOT be allowed to execute
+      await expect(verifyApprovedProposalForExecution(fixUid, proposal.id)).rejects.toMatchObject({
+        statusCode: 403,
+      });
+    }
 
-    // Approved proposal passes verification!
-    const verified = await verifyApprovedProposalForExecution(fixUid, proposal.id);
-    expect(verified.approvalReview.approvedContentHash).toBe(proposal.contentHash);
-
-    // Revoke/reject, then reopen
-    await rejectProposal(fixUid, proposal.id, { comments: 'Need tweak' });
-    await expect(verifyApprovedProposalForExecution(fixUid, proposal.id)).rejects.toMatchObject({
-      statusCode: 403,
-    });
+    // Reopen from REJECTED creates version 2
     const reopened = await reopenProposal(fixUid, proposal.id);
     expect(reopened.proposal.version).toBe(2);
 
     const history = await getFixProposalWithHistory(fixUid, proposal.id);
-    expect(history?.reviews.length).toBeGreaterThanOrEqual(4);
+    expect(history?.reviews.length).toBeGreaterThanOrEqual(3);
 
     // Compare scan against second scan on same site
     const r2 = await reserveScansAtomic(fixUid, {

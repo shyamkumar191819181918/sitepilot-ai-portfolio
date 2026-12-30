@@ -4,13 +4,14 @@
   "private": true,
   "description": "AI-powered website auditing and controlled improvement platform.",
   "engines": {
-    "node": ">=22.0.0",
+    "node": ">=26.0.0",
     "npm": ">=10.0.0"
   },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:standalone": "node scripts/run-standalone.mjs",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit tests/security",
@@ -47,6 +48,7 @@
     "@vitejs/plugin-react": "^6.4.0",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.5.3",
+    "firebase-tools": "16.0.1",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.18",

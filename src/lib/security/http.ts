@@ -9,12 +9,15 @@ export const NO_STORE_HEADERS = {
 } as const;
 
 /**
- * Reads and parses a JSON request body with strict byte-size enforcement.
+ * Reads a request body as raw bytes with strict streaming byte-size enforcement.
+ * Rejects declared Content-Length > maxBytes immediately and stops reading as soon
+ * as the stream exceeds maxBytes (handles chunked / missing Content-Length safely).
  */
-export async function readBoundedJson(
+export async function readBoundedRawBytes(
   request: Request,
-  maxBytes: number = DEFAULT_MAX_BODY_BYTES
-): Promise<unknown> {
+  maxBytes: number = DEFAULT_MAX_BODY_BYTES,
+  options: { allowEmpty?: boolean } = {}
+): Promise<Buffer> {
   const contentLength = request.headers.get('content-length');
   if (contentLength) {
     const parsedLength = Number(contentLength);
@@ -25,6 +28,7 @@ export async function readBoundedJson(
 
   const reader = request.body?.getReader();
   if (!reader) {
+    if (options.allowEmpty) return Buffer.alloc(0);
     throw new AppError(400, 'EMPTY_BODY', 'Request body is required.');
   }
 
@@ -43,11 +47,22 @@ export async function readBoundedJson(
     chunks.push(value);
   }
 
-  if (totalBytes === 0) {
+  if (totalBytes === 0 && !options.allowEmpty) {
     throw new AppError(400, 'EMPTY_BODY', 'Request body is required.');
   }
 
-  const rawText = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Reads and parses a JSON request body with strict byte-size enforcement.
+ */
+export async function readBoundedJson(
+  request: Request,
+  maxBytes: number = DEFAULT_MAX_BODY_BYTES
+): Promise<unknown> {
+  const rawBytes = await readBoundedRawBytes(request, maxBytes);
+  const rawText = rawBytes.toString('utf8');
   try {
     return JSON.parse(rawText);
   } catch {

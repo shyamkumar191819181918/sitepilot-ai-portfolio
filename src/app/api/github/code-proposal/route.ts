@@ -1,14 +1,23 @@
 import { createTwoFilesPatch } from 'diff';
 import { authenticateRequest } from '@/lib/auth/session';
 import { getFindingById } from '@/lib/db/repositories/scans';
-import { getGitHubRepositoryWithInstallation } from '@/lib/db/repositories/github';
+import {
+  assertInstallationStatusActive,
+  getGitHubRepositoryWithInstallation,
+} from '@/lib/db/repositories/github';
 import { consumeAiQuota } from '@/lib/db/repositories/usage';
 import { createFixProposal } from '@/lib/db/repositories/fixes';
 import {
+  assertGitHubReadPermission,
+  assertGitHubWritePermissions,
   getBranchHeadSha,
   getRepositoryFileContent,
   mintInstallationAccessToken,
 } from '@/lib/github/app-client';
+import {
+  normalizeAndValidateRepoPath,
+  validateTargetFileList,
+} from '@/lib/github/path-guard';
 import { AI_SYSTEM_INSTRUCTION, buildCodeProposalPrompt } from '@/lib/ai/prompts';
 import { CODE_PROPOSAL_JSON_SCHEMA, codeProposalAiSchema } from '@/lib/ai/schemas';
 import { generateStructuredJson } from '@/lib/ai/gemini-adapter';
@@ -28,16 +37,32 @@ export async function POST(request: Request) {
       await readBoundedJson(request, 16 * 1024)
     );
 
+    // Finding A8: validate & deduplicate requested target paths strictly
+    const validatedTargetPaths = validateTargetFileList(body.targetPaths, {
+      requireNonEmpty: true,
+      maxFiles: 5,
+    });
+
     const found = await getFindingById(auth.user.uid, body.findingId);
     if (!found) throw new AppError(404, 'FINDING_NOT_FOUND', 'Finding not found.');
 
     const bundle = await getGitHubRepositoryWithInstallation(auth.user.uid, body.repositoryId);
     if (!bundle) throw new AppError(404, 'REPOSITORY_NOT_FOUND', 'Repository not found.');
-    if (bundle.installation.status !== 'active') {
-      throw new AppError(409, 'INSTALLATION_INACTIVE', 'GitHub App installation is disconnected.');
+    if (bundle.repository.removedAt !== null) {
+      throw new AppError(
+        409,
+        'REPOSITORY_REMOVED',
+        'This repository is no longer accessible through the GitHub installation.'
+      );
     }
+    assertInstallationStatusActive(bundle.installation.status);
 
-    const { token } = await mintInstallationAccessToken(bundle.installation.installationId);
+    const { token, permissions } = await mintInstallationAccessToken(
+      bundle.installation.installationId
+    );
+    assertGitHubReadPermission(permissions);
+    assertGitHubWritePermissions(permissions);
+
     const baseCommitSha = await getBranchHeadSha(
       token,
       bundle.repository.fullName,
@@ -45,7 +70,7 @@ export async function POST(request: Request) {
     );
 
     const originalFiles = await Promise.all(
-      body.targetPaths.map((filePath) =>
+      validatedTargetPaths.map((filePath) =>
         getRepositoryFileContent(
           token,
           bundle.repository.fullName,
@@ -77,25 +102,45 @@ export async function POST(request: Request) {
 
     const patches: string[] = [];
     const editedPaths: string[] = [];
+    const seenEditPaths = new Set<string>();
+
     for (const edit of aiRes.data.fileEdits) {
-      if (!allowedPaths.has(edit.path)) {
+      const cleanEditPath = normalizeAndValidateRepoPath(edit.path);
+      if (!allowedPaths.has(cleanEditPath)) {
         throw new AppError(
           502,
           'AI_UNAUTHORIZED_FILE_EDIT',
-          `AI proposed editing "${edit.path}", which was not in the selected target files.`
+          `AI proposed editing "${cleanEditPath}", which was not in the selected target files.`
         );
       }
-      const before = originalMap.get(edit.path) ?? '';
+      if (seenEditPaths.has(cleanEditPath)) {
+        throw new AppError(
+          502,
+          'AI_DUPLICATE_FILE_EDIT',
+          `AI returned duplicate edits for "${cleanEditPath}".`
+        );
+      }
+      seenEditPaths.add(cleanEditPath);
+
+      const before = originalMap.get(cleanEditPath) ?? '';
       const diffText = createTwoFilesPatch(
-        `a/${edit.path}`,
-        `b/${edit.path}`,
+        `a/${cleanEditPath}`,
+        `b/${cleanEditPath}`,
         before,
         edit.updatedContent,
         'base',
         'proposed'
       );
       patches.push(diffText);
-      editedPaths.push(edit.path);
+      editedPaths.push(cleanEditPath);
+    }
+
+    if (editedPaths.length === 0) {
+      throw new AppError(
+        502,
+        'AI_EMPTY_PROPOSAL',
+        'AI did not return any file edits for the selected target files.'
+      );
     }
 
     const unifiedDiff = patches.join('\n');

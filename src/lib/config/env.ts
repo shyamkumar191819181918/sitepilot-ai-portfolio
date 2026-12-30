@@ -14,6 +14,7 @@ const serverEnvSchema = z.object({
   CSRF_SECRET: z.string().optional(),
 
   DATABASE_URL: z.string().optional(),
+  DATABASE_WEBHOOK_URL: z.string().optional(),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
   DATABASE_SSL: z
     .enum(['true', 'false'])
@@ -27,6 +28,8 @@ const serverEnvSchema = z.object({
   CLOUD_SQL_DB_NAME: z.string().optional(),
   CLOUD_SQL_DB_USER: z.string().optional(),
   CLOUD_SQL_DB_PASSWORD: z.string().optional(),
+  CLOUD_SQL_WEBHOOK_DB_USER: z.string().optional(),
+  CLOUD_SQL_WEBHOOK_DB_PASSWORD: z.string().optional(),
   CLOUD_SQL_IP_TYPE: z.enum(['PUBLIC', 'PRIVATE']).default('PUBLIC'),
 
   GEMINI_API_KEY: z.string().optional(),
@@ -46,9 +49,12 @@ const serverEnvSchema = z.object({
 
   GITHUB_APP_ID: z.string().optional(),
   GITHUB_APP_SLUG: z.string().optional(),
+  GITHUB_APP_CLIENT_ID: z.string().optional(),
+  GITHUB_APP_CLIENT_SECRET: z.string().optional(),
   GITHUB_APP_PRIVATE_KEY: z.string().optional(),
   GITHUB_WEBHOOK_SECRET: z.string().optional(),
   GITHUB_API_BASE_URL: z.string().url().default('https://api.github.com'),
+  GITHUB_OAUTH_BASE_URL: z.string().url().default('https://github.com'),
 
   DAILY_SCAN_QUOTA: z.coerce.number().int().min(1).max(1000).default(3),
   DAILY_AI_QUOTA: z.coerce.number().int().min(1).max(5000).default(20),
@@ -63,11 +69,25 @@ const serverEnvSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
-  ENABLE_LOCAL_DEV_SCAN_SIMULATION: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((v) => v === 'true'),
-});
+})
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === 'production') {
+      if (!env.GITHUB_API_BASE_URL.startsWith('https://')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GITHUB_API_BASE_URL'],
+          message: 'GITHUB_API_BASE_URL must use https:// in production.',
+        });
+      }
+      if (!env.GITHUB_OAUTH_BASE_URL.startsWith('https://')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GITHUB_OAUTH_BASE_URL'],
+          message: 'GITHUB_OAUTH_BASE_URL must use https:// in production.',
+        });
+      }
+    }
+  });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
 

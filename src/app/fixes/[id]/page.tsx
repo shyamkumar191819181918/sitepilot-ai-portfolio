@@ -106,7 +106,6 @@ export default function FixDetailPage() {
         method: 'POST',
         json: {
           repositoryId: proposal.repositoryId,
-          expectedBaseCommitSha: proposal.baseCommitSha ?? undefined,
         },
       });
       setNotice(

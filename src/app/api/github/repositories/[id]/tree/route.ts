@@ -1,6 +1,10 @@
 import { authenticateRequest } from '@/lib/auth/session';
-import { getGitHubRepositoryWithInstallation } from '@/lib/db/repositories/github';
 import {
+  assertInstallationStatusActive,
+  getGitHubRepositoryWithInstallation,
+} from '@/lib/db/repositories/github';
+import {
+  assertGitHubReadPermission,
   getRepositoryFileTree,
   mintInstallationAccessToken,
 } from '@/lib/github/app-client';
@@ -18,11 +22,16 @@ export async function GET(
     const { id } = await context.params;
     const bundle = await getGitHubRepositoryWithInstallation(auth.user.uid, id);
     if (!bundle) throw new AppError(404, 'REPOSITORY_NOT_FOUND', 'Repository not found.');
-    if (bundle.installation.status !== 'active') {
-      throw new AppError(409, 'INSTALLATION_INACTIVE', 'GitHub App installation is disconnected.');
+    if (bundle.repository.removedAt !== null) {
+      throw new AppError(409, 'REPOSITORY_REMOVED', 'This repository is no longer accessible through the GitHub installation.');
     }
+    assertInstallationStatusActive(bundle.installation.status);
 
-    const { token } = await mintInstallationAccessToken(bundle.installation.installationId);
+    const { token, permissions } = await mintInstallationAccessToken(
+      bundle.installation.installationId
+    );
+    assertGitHubReadPermission(permissions);
+
     const treeData = await getRepositoryFileTree(
       token,
       bundle.repository.fullName,

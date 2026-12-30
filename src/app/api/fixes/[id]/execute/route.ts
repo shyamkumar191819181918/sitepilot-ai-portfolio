@@ -19,7 +19,6 @@ export async function POST(
     const execution = await executeApprovedProposalOnGitHub(auth.user.uid, {
       proposalId: id,
       repositoryId: body.repositoryId,
-      expectedBaseCommitSha: body.expectedBaseCommitSha,
       prTitle: body.prTitle,
     });
     return jsonOk({ execution }, 201);

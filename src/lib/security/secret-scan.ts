@@ -4,6 +4,9 @@ export interface SecretFinding {
   line: number;
 }
 
+const SECRET_KEY_ALT =
+  '(?:password|passwd|client_secret|api_secret|private_key|api_key|access_token|auth_token|webhook_secret)';
+
 const SECRET_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
   { rule: 'private_key_block', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
   { rule: 'github_pat', regex: /\bgh[pousr]_[A-Za-z0-9_]{30,}\b/ },
@@ -14,8 +17,22 @@ const SECRET_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
   { rule: 'stripe_live_key', regex: /\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/ },
   { rule: 'jwt_like_secret', regex: /\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\b/ },
   {
+    // Matches single- or double-quoted secret assignments including API_KEY, ACCESS_TOKEN,
+    // AUTH_TOKEN, WEBHOOK_SECRET, PASSWORD, etc. Excludes placeholders & template interpolation.
     rule: 'generic_hardcoded_secret',
-    regex: /\b(?:password|passwd|client_secret|api_secret|private_key)\s*[:=]\s*['"][^'"]{12,}['"]/i,
+    regex: new RegExp(
+      `\\b[A-Z0-9_]*${SECRET_KEY_ALT}\\s*[:=]\\s*(['"])(?!\\$|\\{\\{|your[-_]|placeholder|changeme|example|replace[-_]with|dummy|test[-_]?only)(?!.*\\bprocess\\.env\\b)[^'"]{12,}\\1`,
+      'i'
+    ),
+  },
+  {
+    // .env-style unquoted secret assignment (e.g. API_SECRET=abc123... or DB_PASSWORD=supersecretvalue)
+    // Requires UPPER_SNAKE key suffix, = operator, no spaces/interpolation/process.env/placeholder words.
+    rule: 'env_unquoted_secret',
+    regex: new RegExp(
+      `^(?:\\+\\s*)?(?:export\\s+)?[A-Z0-9_]*${SECRET_KEY_ALT}\\s*=\\s*(?!['"]|\\$|\\{\\{|process\\.env\\b|your[-_]|placeholder|changeme|example|replace[-_]with|dummy|test[-_]?only)[A-Za-z0-9+/=._\\-:@!#%^&*~]{12,}\\s*$`,
+      'i'
+    ),
   },
 ];
 
@@ -25,7 +42,7 @@ function redactMatch(value: string): string {
 }
 
 /**
- * Scans proposed code or unified diffs for potential secrets before any GitHub write.
+ * Scans proposed code or unified diffs for potential secrets before storing or writing to GitHub.
  */
 export function scanTextForSecrets(text: string): SecretFinding[] {
   const findings: SecretFinding[] = [];
@@ -57,10 +74,11 @@ export function scanTextForSecrets(text: string): SecretFinding[] {
 export function redactSecretsForAiPrompt(text: string): string {
   let sanitized = text;
   for (const pattern of SECRET_PATTERNS) {
-    const globalRegex = new RegExp(
-      pattern.regex.source,
-      pattern.regex.flags.includes('g') ? pattern.regex.flags : `${pattern.regex.flags}g`
-    );
+    const flags = pattern.regex.flags.includes('g')
+      ? pattern.regex.flags
+      : `${pattern.regex.flags}g`;
+    const multilineFlags = flags.includes('m') ? flags : `${flags}m`;
+    const globalRegex = new RegExp(pattern.regex.source, multilineFlags);
     sanitized = sanitized.replace(globalRegex, '[REDACTED_SECRET]');
   }
   return sanitized;
